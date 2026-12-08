@@ -9,10 +9,10 @@ const VER_RE=/\s+(v\d+(?:\.\d+)*|\d+\.\d+)$/i;
 const WRAP_RE=/\b(wrapped|staked|staking)\b/i;
 const LOW_FEE=new Set('Solana,Base,Arbitrum,Optimism,Polygon,Sui,Avalanche,Binance,Tron,Sonic,Monad,Hyperliquid L1,Ink,Mantle,Scroll,Linea,Blast,Berachain,Plume Mainnet,Unichain,Flare,Stellar,Sei,Aptos,Near,TON,CORE,BSquared,Pharos,Bob,Mode,Starknet,zkSync Era,Gnosis,Celo,Fantom,Bittensor,Cronos,Metis,Kava,Plasma,Robinhood Chain,Katana,Abstract,Soneium,World Chain,Movement,MegaETH,Taiko,Arc,Hemi,Algorand,Proton,Ronin'.split(','));
 
-const DEFAULT_MODEL_OPTS={huberDelta:1.35,catShrinkVal:10,lambdaCatVal:4,lambdaGrowthVal:40,catShrinkOdds:4,lambdaOdds:2,oddsWeight:1,bootstrapB:160};
+const DEFAULT_MODEL_OPTS={huberDelta:1.35,catShrinkVal:10,lambdaCatVal:4,lambdaGrowthVal:40,catShrinkOdds:8,lambdaOdds:2,oddsWeight:1,bootstrapB:160};
 const DEFAULT_FARM_CFG={capitalUsd:2500,airdropPct:10,seasonDays:90,hourlyThreshold:12};
 
-const bySlug=(a,b)=>a.slug<b.slug?-1:a.slug>b.slug?1:0;
+const bySlug=(a,b)=>a.slug<b.slug?-1:a.slug>b.slug?1:0,map=()=>Object.create(null);
 const rn=(x,d)=>{const m=10**d;return Math.round(x*m)/m;};
 const clamp=(x,lo,hi)=>x<lo?lo:x>hi?hi:x;
 const sigmoid=z=>1/(1+Math.exp(-clamp(z,-30,30)));
@@ -109,7 +109,7 @@ function fitValueModel(train,opts){
   const mG=train.reduce((s,p)=>s+Math.asinh((p.change_7d||0)/10),0)/n;
   const X0=train.map(p=>[1,Math.log(p.tvl_usd)-mT]),y=train.map(p=>Math.log(p.mcap_usd));
   const base=fitHuberRidge(X0,y,[0,.1],opts.huberDelta);
-  const res=new Array(n),cS=Object.create(null),cN=Object.create(null);
+  const res=new Array(n),cS=map(),cN=map();
   for(let i=0;i<n;i++){const r=y[i]-(base.beta[0]+base.beta[1]*X0[i][1]),c=train[i].category||'Other';res[i]=r;cS[c]=(cS[c]||0)+r;cN[c]=(cN[c]||0)+1;}
   const X=train.map((p,i)=>{const c=p.category||'Other';return[1,Math.log(p.tvl_usd)-mT,((cS[c]||0)-res[i])/((cN[c]||0)-1+opts.catShrinkVal),Math.asinh((p.change_7d||0)/10)-mG];});
   const fit=fitHuberRidge(X,y,[0,.1,opts.lambdaCatVal,opts.lambdaGrowthVal],opts.huberDelta);
@@ -126,7 +126,7 @@ function fitValueModel(train,opts){
 // Structural peer tokenization odds: L2-logistic on LOO category rate, age years, OG flag, log TVL.
 function fitTokenOdds(train,asOf,opts){
   const n=train.length,y=train.map(p=>hasRecordedToken(p)?1:0);
-  let sY=0,sT=0,sA=0,nA=0;const cN=Object.create(null),cK=Object.create(null);
+  let sY=0,sT=0,sA=0,nA=0;const cN=map(),cK=map();
   for(let i=0;i<n;i++){
     const p=train[i],c=p.category||'Other',a=ageDays(asOf,p.listed_at);
     sY+=y[i];sT+=Math.log(p.tvl_usd);if(a!==null){sA+=a;nA++;}cN[c]=(cN[c]||0)+1;cK[c]=(cK[c]||0)+y[i];
@@ -186,8 +186,8 @@ function runCrossValidation(cleanPriced,cleanOddsPool,asOf,opts){
   ];
   const pl=cleanOddsPool.slice().sort(bySlug),y10=pl.map(p=>hasRecordedToken(p)?1:0);
   const p10=kFoldPred(pl,(tr,te)=>{const om=fitTokenOdds(tr,asOf,opts);return te.map(p=>om.predict(p).prob);});
-  const dO=pl.filter(p=>p.listed_at).sort(byDt),spO=Math.floor(dO.length*.55),wY=dO.slice(spO).map(p=>hasRecordedToken(p)?1:0);
-  const wP=dO.slice(spO).map((p,k)=>fitTokenOdds(dO.slice(0,spO+k),asOf,opts).predict(p).prob);
+  const dO=pl.filter(p=>p.listed_at).sort(byDt),ogO=pl.filter(p=>!p.listed_at),spO=Math.floor(dO.length*.55),wY=dO.slice(spO).map(p=>hasRecordedToken(p)?1:0);
+  const wP=dO.slice(spO).map((p,k)=>fitTokenOdds(ogO.concat(dO.slice(0,spO+k)),asOf,opts).predict(p).prob);
   return{valueN:pr.length,valueWfN:aW.length,valueAblation,oddsN:pl.length,oddsWfN:wY.length,oddsCv10:evalCls(y10,p10),oddsWf:evalCls(wY,wP)};
 }
 
@@ -201,7 +201,7 @@ function runBootstrap(cleanPriced,cleanOddsPool,rankedPool,asOf,opts){
     const ord=rankedPool.map((p,i)=>{const ev=Math.max(1,Math.round(vm.predict(p).vCond*(ow*om.predict(p).prob+(1-ow))));evS[i][b]=ev;return{i,ev,slug:p.slug};}).sort((a,c)=>c.ev-a.ev||(a.slug<c.slug?-1:1));
     for(let r=0;r<nR;r++)rkS[ord[r].i][b]=r+1;
   }
-  const out=Object.create(null),lo=Math.floor(B*.1),hi=Math.min(B-1,Math.floor(B*.9));
+  const out=map(),lo=Math.floor(B*.1),hi=Math.min(B-1,Math.floor(B*.9));
   for(let i=0;i<nR;i++){evS[i].sort((a,b)=>a-b);rkS[i].sort((a,b)=>a-b);out[rankedPool[i].slug]={evLow:evS[i][lo],evHigh:evS[i][hi],rankLow:rkS[i][lo],rankHigh:rkS[i][hi]};}
   return out;
 }
@@ -274,13 +274,13 @@ function buildRadar(snap,modelOpts,farmCfg,skipCvBoot){
     return{p,wl:L.wlSet.has(p.slug),age,v,o,ev,farm,bi,peers:closestLivePeers(p,L.liveCleanPriced,3)};
   }).sort((a,b)=>b.ev-a.ev||bySlug(a.p,b.p));
 
-  const fc={FARM:0,SELECTIVE:0,SKIP:0},stepsBySlug=Object.create(null);
+  const fc={FARM:0,SELECTIVE:0,SKIP:0},stepsBySlug=map();
   const rows=scored.map((s,i)=>{
     fc[s.farm.verdict]++;const{steps:_s,stepStrings,...fSum}=s.farm;stepsBySlug[s.p.slug]=stepStrings;
     return{rank:i+1,slug:s.p.slug,name:s.p.name,category:s.p.category,chains:s.p.chains,tvl_usd:s.p.tvl_usd,change_7d:s.p.change_7d,listed_at:s.p.listed_at,age_days:s.age,tier:s.wl?'watchlist':'early',v_cond:s.v.vCond,base_usd:s.v.baseUsd,cat_mult:rn(s.v.catMult,3),growth_mult:rn(s.v.growthMult,3),p_tok:rn(s.o.prob,4),odds_parts:s.o.parts,cat_tok_n:s.o.catTotal,cat_tok_k:s.o.catTokenized,implied_value_usd:s.ev,ev_p10:s.bi.evLow,ev_p90:s.bi.evHigh,rank_p10:s.bi.rankLow,rank_p90:s.bi.rankHigh,peers:s.peers,farm:fSum};
   });
-  const livePeers=L.liveCleanPriced.map(p=>({slug:p.slug,name:p.name,category:p.category,tvl_usd:p.tvl_usd,mcap_usd:p.mcap_usd,symbol:p.symbol,fitted_usd:vm.predict(p).vCond})).sort((a,b)=>b.mcap_usd-a.mcap_usd||bySlug(a,b));
-  const liveOther=L.liveExclPriced.concat(L.liveUnpriced).map(p=>({slug:p.slug,name:p.name,category:p.category,tvl_usd:p.tvl_usd,mcap_usd:p.mcap_usd,symbol:p.symbol,excluded_struct:isStructuralExcluded(p)})).sort((a,b)=>b.tvl_usd-a.tvl_usd||bySlug(a,b));
+  const livePeers=L.liveCleanPriced.map(x=>({slug:x.slug,name:x.name,category:x.category,tvl_usd:x.tvl_usd,mcap_usd:x.mcap_usd,symbol:x.symbol,fitted_usd:vm.predict(x).vCond})).sort((a,b)=>b.mcap_usd-a.mcap_usd||bySlug(a,b));
+  const liveOther=L.liveExclPriced.concat(L.liveUnpriced).map(x=>({slug:x.slug,name:x.name,category:x.category,tvl_usd:x.tvl_usd,mcap_usd:x.mcap_usd,symbol:x.symbol,excluded_struct:isStructuralExcluded(x)})).sort((a,b)=>b.tvl_usd-a.tvl_usd||bySlug(a,b));
   const excluded=L.excluded.map(e=>({slug:e.protocol.slug,name:e.protocol.name,category:e.protocol.category,chains:e.protocol.chains,tvl_usd:e.protocol.tvl_usd,reason:e.reason,aboveFloor:e.aboveFloor}));
   const radar={as_of:snap.as_of,floor_usd:snap.floor_usd,model_opts:mOpts,farm_cfg:fCfg,counts:{total:snap.protocols.length,watchlist:L.watchlist.length,early:L.early.length,ranked:rows.length,excluded:excluded.length,live:L.live.length,liveCleanPriced:livePeers.length,liveExclPriced:L.liveExclPriced.length,liveUnpriced:L.liveUnpriced.length,farm:fc},model_fit:{value_beta:vm.beta.map(x=>rn(x,4)),value_mean_log_tvl:rn(vm.meanLogTvl,4),value_mad_sd:rn(vm.madSd,3),value_downweighted:vm.downweighted,odds_beta:om.beta.map(x=>rn(x,4))},cv,rows,livePeers,liveOther,excluded};
   return{radar,stepsBySlug};
@@ -291,7 +291,7 @@ function verifyIntegrity(radar,snap){
   let wlN=0,mono=true,refitOk=true;
   for(let i=0;i<radar.rows.length;i++){if(wlSet.has(radar.rows[i].slug))wlN++;if(i>0&&radar.rows[i].implied_value_usd>radar.rows[i-1].implied_value_usd)mono=false;}
   if(snap&&snap.protocols){
-    const L=classifyUniverse(snap),vm=fitValueModel(L.liveCleanPriced,radar.model_opts),om=fitTokenOdds(L.cleanOddsPool,snap.as_of,radar.model_opts),w=radar.model_opts.oddsWeight,byS=Object.create(null);
+    const L=classifyUniverse(snap),vm=fitValueModel(L.liveCleanPriced,radar.model_opts),om=fitTokenOdds(L.cleanOddsPool,snap.as_of,radar.model_opts),w=radar.model_opts.oddsWeight,byS=map();
     for(const p of L.rankedPool)byS[p.slug]=p;
     for(const r of radar.rows){const p=byS[r.slug];if(!p||Math.max(1,Math.round(vm.predict(p).vCond*(w*om.predict(p).prob+(1-w))))!==r.implied_value_usd){refitOk=false;break;}}
   }
