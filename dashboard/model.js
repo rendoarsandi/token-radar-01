@@ -45,17 +45,16 @@ function parseSnapshot(raw){
   return o;
 }
 
-// Partition all 758 protocols into four disjoint lanes: Watchlist, Early (<$50M), Excluded, Live.
+// Partition snapshot: 100% of snap.watchlist ALWAYS ranked first (never excluded);
+// structural exclusions apply ONLY to off-watchlist no-token rows; remaining pre-token rows ranked.
 function classifyUniverse(snap){
   const wlSet=new Set(snap.watchlist),wl=[],er=[],ex=[],lv=[],lc=[],le=[],lu=[];
   for(const p of snap.protocols){
-    if(hasRecordedToken(p)){lv.push(p);if(p.mcap_usd>0)(isStructuralExcluded(p)?le:lc).push(p);else lu.push(p);}
-    else if(wlSet.has(p.slug))wl.push(p);
-    else{
-      const r=exclusionReason(p);
-      if(r||p.tvl_usd>=snap.floor_usd)ex.push({protocol:p,reason:r||'Parent-protocol module (>= $50M, off watchlist)',aboveFloor:p.tvl_usd>=snap.floor_usd});
-      else er.push(p);
-    }
+    if(wlSet.has(p.slug)){wl.push(p);continue;}
+    if(hasRecordedToken(p)){lv.push(p);if(p.mcap_usd>0)(isStructuralExcluded(p)?le:lc).push(p);else lu.push(p);continue;}
+    const r=exclusionReason(p);
+    if(r)ex.push({protocol:p,reason:r,aboveFloor:p.tvl_usd>=snap.floor_usd});
+    else er.push(p);
   }
   for(const a of[wl,er,lc,le,lu])a.sort(bySlug);
   ex.sort((a,b)=>b.protocol.tvl_usd-a.protocol.tvl_usd||bySlug(a.protocol,b.protocol));
@@ -277,7 +276,7 @@ function buildRadar(snap,modelOpts,farmCfg,skipCvBoot){
   const fc={FARM:0,SELECTIVE:0,SKIP:0},stepsBySlug=map();
   const rows=scored.map((s,i)=>{
     fc[s.farm.verdict]++;const{steps:_s,stepStrings,...fSum}=s.farm;stepsBySlug[s.p.slug]=stepStrings;
-    return{rank:i+1,slug:s.p.slug,name:s.p.name,category:s.p.category,chains:s.p.chains,tvl_usd:s.p.tvl_usd,change_7d:s.p.change_7d,listed_at:s.p.listed_at,age_days:s.age,tier:s.wl?'watchlist':'early',v_cond:s.v.vCond,base_usd:s.v.baseUsd,cat_mult:rn(s.v.catMult,3),growth_mult:rn(s.v.growthMult,3),p_tok:rn(s.o.prob,4),odds_parts:s.o.parts,cat_tok_n:s.o.catTotal,cat_tok_k:s.o.catTokenized,implied_value_usd:s.ev,ev_p10:s.bi.evLow,ev_p90:s.bi.evHigh,rank_p10:s.bi.rankLow,rank_p90:s.bi.rankHigh,peers:s.peers,farm:fSum};
+    return{rank:i+1,slug:s.p.slug,name:s.p.name,category:s.p.category,chains:s.p.chains,tvl_usd:s.p.tvl_usd,change_7d:s.p.change_7d,listed_at:s.p.listed_at,age_days:s.age,tier:s.wl?'watchlist':(s.p.tvl_usd>=snap.floor_usd?'off_wl':'early'),v_cond:s.v.vCond,base_usd:s.v.baseUsd,cat_mult:rn(s.v.catMult,3),growth_mult:rn(s.v.growthMult,3),p_tok:rn(s.o.prob,4),odds_parts:s.o.parts,cat_tok_n:s.o.catTotal,cat_tok_k:s.o.catTokenized,implied_value_usd:s.ev,ev_p10:s.bi.evLow,ev_p90:s.bi.evHigh,rank_p10:s.bi.rankLow,rank_p90:s.bi.rankHigh,peers:s.peers,farm:fSum};
   });
   const livePeers=L.liveCleanPriced.map(x=>({slug:x.slug,name:x.name,category:x.category,tvl_usd:x.tvl_usd,mcap_usd:x.mcap_usd,symbol:x.symbol,fitted_usd:vm.predict(x).vCond})).sort((a,b)=>b.mcap_usd-a.mcap_usd||bySlug(a,b));
   const liveOther=L.liveExclPriced.concat(L.liveUnpriced).map(x=>({slug:x.slug,name:x.name,category:x.category,tvl_usd:x.tvl_usd,mcap_usd:x.mcap_usd,symbol:x.symbol,excluded_struct:isStructuralExcluded(x)})).sort((a,b)=>b.tvl_usd-a.tvl_usd||bySlug(a,b));
